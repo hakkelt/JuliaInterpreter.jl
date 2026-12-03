@@ -78,32 +78,33 @@ end
 # Resolve a top-level `module newname ... end` (with source expression `ex`),
 # evaluated into `parentmod === Base.__toplevel__`, to the `PkgId` of the module it
 # refers to, or `nothing`.
-# `Base.identify_package` is the normal lookup; it returns `nothing` when
-# `newname` is not a declared dependency of the active project (an stdlib in a
-# bare test environment, or a package extension), in which case toplevel
-# evaluation falls back to searching `Base.loaded_modules` by name.
 #
-# Names are not unique: two packages might load extensions with the same name,
-# and `loaded_modules` is a `Dict` whose iteration is hash order. Picking the
-# first name match would bind the file to whichever same-named module happens to
-# come first, cross-wiring one package's extension code into another's module.
-# Disambiguate by the source file of `ex`, which uniquely identifies the intended
-# extension; fall back to the first name match when no file matches (preserving
-# resolution for the stdlib-in-test case).
+# Names are not unique: two packages might load extensions with the same name, and a
+# subpackage (`Parent::Sub`) may share its name with any other package,
+# including a dependency of the active project. So first look for a loaded module of that
+# name defined in the source file of `ex`, which uniquely identifies the intended module.
+# (`loaded_modules` is a `Dict` whose iteration is hash order; picking the first name
+# match would bind the file to whichever same-named module happens to come first,
+# cross-wiring one package's code into another's module.)
+# Otherwise, `Base.identify_package` is the normal lookup. It returns `nothing` when
+# `newname` is not a declared dependency of the active project (an stdlib in a bare test
+# environment, or a package extension), in which case we fall back to the first loaded
+# module of that name.
 function find_toplevel_module_id(parentmod::Module, newname::Symbol, ex::Expr)
     newnamestr = String(newname)
-    id = Base.identify_package(parentmod, newnamestr)
-    id === nothing || return id
     lnn = firstline(ex)
     exfile = (lnn === nothing || lnn.file === nothing) ? nothing : String(lnn.file)
-    fallback = nothing
-    @lock Base.require_lock for (loaded_id, mod) in Base.loaded_modules
-        loaded_id.name == newnamestr || continue
-        fallback === nothing && (fallback = loaded_id)
-        exfile === nothing && continue
-        _module_deffile(mod) == exfile && return loaded_id
+    if exfile !== nothing
+        @lock Base.require_lock for (loaded_id, mod) in Base.loaded_modules
+            loaded_id.name == newnamestr && _module_deffile(mod) == exfile && return loaded_id
+        end
     end
-    return fallback
+    id = Base.identify_package(parentmod, newnamestr)
+    id === nothing || return id
+    @lock Base.require_lock for loaded_id in keys(Base.loaded_modules)
+        loaded_id.name == newnamestr && return loaded_id
+    end
+    return nothing
 end
 
 # The parts of a `:module` expression. JET uses this.
