@@ -399,6 +399,37 @@ Base.include(CollHostB, collFileB)
     end
 end
 
+# A subpackage (`Parent::Sub`) or an extension may share its name with a dependency of the
+# active project, which `identify_package` finds. The source file still identifies the module.
+let
+    dir = mktempdir()
+    atexit(() -> rm(dir; recursive=true, force=true))
+    global const shadowFile = joinpath(dir, "Parent", "sub", "CodeTracking.jl")
+    mkpath(dirname(shadowFile))
+    write(shadowFile, "module CodeTracking\nf() = :sub\nend\n")
+end
+module ShadowHost end
+Base.include(ShadowHost, shadowFile)
+@testset "Module sharing its name with a dependency" begin
+    idS = Base.PkgId(Base.UUID("cccccccc-0000-4000-8000-000000000003"), "CodeTracking")
+    idDep = Base.identify_package(Base.__toplevel__, "CodeTracking")
+    @test idDep !== nothing && idDep != idS
+    Base.loaded_modules[idS] = ShadowHost.CodeTracking
+    try
+        mkmod(file) = Expr(:module, false, :CodeTracking,
+                           Expr(:block, LineNumberNode(1, Symbol(file)), :(f() = :x)))
+        @test JuliaInterpreter.find_toplevel_module_id(Base.__toplevel__, :CodeTracking, mkmod(shadowFile)) === idS
+        exsplit = JuliaInterpreter.ExprSplitter(Base.__toplevel__, mkmod(shadowFile))
+        (mod1, _), _ = iterate(exsplit)
+        @test mod1 === ShadowHost.CodeTracking
+        # any other file still means the dependency
+        @test JuliaInterpreter.find_toplevel_module_id(Base.__toplevel__, :CodeTracking,
+                                                       mkmod(joinpath(dirname(shadowFile), "Other.jl"))) == idDep
+    finally
+        delete!(Base.loaded_modules, idS)
+    end
+end
+
 # incremental interpretation solves world-age problems
 # Taken straight from Julia's test/tuple.jl
 module IncTest
